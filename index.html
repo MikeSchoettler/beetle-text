@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>bark beetle text</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body {
+    margin: 0; padding: 0;
+    background: #000; color: #fff;
+    font-family: 'Courier New', Courier, monospace;
+    overflow: hidden;
+    height: 100%;
+    transition: background 0.2s ease;
+  }
+  body.inverted { background: #fff; }
+  .toggle {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 11px; color: #888; letter-spacing: 0.05em;
+    cursor: pointer; user-select: none;
+  }
+  .toggle input { accent-color: #999; }
+  .col { display: flex; flex-direction: column; gap: 4px; }
+  button.seg { flex: 1; padding: 6px 4px; font-size: 11px; letter-spacing: 0; }
+  button.seg.active { background: #2a2a2a; border-color: #888; color: #fff; }
+  #ui {
+    position: fixed;
+    top: 14px; left: 14px;
+    z-index: 10;
+    display: flex; flex-direction: column;
+    gap: 8px;
+    width: 300px;
+    background: rgba(0,0,0,0.55);
+    padding: 12px;
+    border: 1px solid #222;
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    transition: opacity 0.4s ease;
+  }
+  #ui.dim { opacity: 0.15; }
+  #ui:hover { opacity: 1; }
+  textarea {
+    width: 100%;
+    height: 110px;
+    background: #000;
+    color: #fff;
+    border: 1px solid #333;
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 13px;
+    padding: 8px;
+    resize: vertical;
+    box-sizing: border-box;
+    outline: none;
+  }
+  textarea:focus { border-color: #666; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  button {
+    background: #000;
+    color: #fff;
+    border: 1px solid #444;
+    padding: 8px 14px;
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 12px;
+    cursor: pointer;
+    letter-spacing: 0.05em;
+  }
+  button:hover { background: #151515; border-color: #777; }
+  label { font-size: 11px; color: #888; letter-spacing: 0.05em; }
+  input[type=range] { flex: 1; }
+  canvas { display: block; position: absolute; top: 0; left: 0; }
+</style>
+</head>
+<body>
+<div id="ui">
+  <textarea id="txt" placeholder="вставь текст...">В глубине коры жил маленький жук-короед. Каждый день он прогрызал себе новый ход, оставляя за собой узоры, похожие на древние письмена. Так рождаются рисунки на дереве — из терпения, случайности и голода.</textarea>
+  <div class="row">
+    <label>жуков</label>
+    <input id="nBeetles" type="range" min="1" max="12" value="4">
+    <span id="nVal" style="width: 20px; text-align: right; font-size: 12px;">4</span>
+  </div>
+  <div class="row">
+    <label>скорость</label>
+    <input id="speed" type="range" min="1" max="10" value="3">
+    <span id="sVal" style="width: 20px; text-align: right; font-size: 12px;">3</span>
+  </div>
+  <div class="col">
+    <label>жирность</label>
+    <div class="row" id="segWeight">
+      <button class="seg" data-w="regular">Regular</button>
+      <button class="seg" data-w="bold">Bold</button>
+      <button class="seg active" data-w="mix">Mix</button>
+    </div>
+  </div>
+  <div class="row">
+    <label>масштаб</label>
+    <input id="scaleVar" type="range" min="0" max="20" value="5">
+    <span id="scVal" style="width: 20px; text-align: right; font-size: 12px;">5</span>
+  </div>
+  <div class="col">
+    <label>откуда прогрызать</label>
+    <div class="row" id="segSpawn">
+      <button class="seg" data-s="center">из центра</button>
+      <button class="seg active" data-s="random">из букв</button>
+    </div>
+  </div>
+  <div class="row">
+    <button id="go">прогрызть</button>
+    <button id="clear">очистить</button>
+  </div>
+  <label class="toggle">
+    <input type="checkbox" id="invert">
+    инверсия (белый фон)
+  </label>
+  <div class="row">
+    <button id="dlPng">PNG</button>
+    <button id="dlSvg">SVG</button>
+  </div>
+</div>
+<canvas id="c"></canvas>
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const ui = document.getElementById('ui');
+
+  const FONT_SIZE = 14;
+  const CELL_W = FONT_SIZE * 0.62;
+  const CELL_H = FONT_SIZE * 1.05;
+
+  let W = 0, H = 0, COLS = 0, ROWS = 0;
+  const occupied = new Set();
+  const occupiedList = [];    // parallel array for random-existing-cell picks
+  const history = [];         // {ch, cx, cy, scale, bold} — for redraw & SVG
+  let beetles = [];
+  let running = false;
+  let inverted = false;
+  let weightMode = 'mix';   // 'regular' | 'bold' | 'mix'
+  let scaleVariance = 5;    // percent max drift per char, 0..20
+  let spawnMode = 'random'; // 'center' | 'random'
+
+  function textColor() { return inverted ? '#000' : '#fff'; }
+
+  function resize() {
+    const dpr = window.devicePixelRatio || 1;
+    W = window.innerWidth;
+    H = window.innerHeight;
+    canvas.width = W * dpr;
+    canvas.height = H * dpr;
+    canvas.style.width = W + 'px';
+    canvas.style.height = H + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    COLS = Math.floor(W / CELL_W);
+    ROWS = Math.floor(H / CELL_H);
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = textColor();
+    // no background fill — canvas stays transparent for PNG export
+    redrawAll();
+  }
+  window.addEventListener('resize', resize);
+
+  const cellKey = (x, y) => x * 10000 + y;
+
+  // Render a glyph at grid (cx,cy) with per-char scale and a real bold/regular
+  // font switch (Courier New has both faces natively).
+  function drawChar(ch, cx, cy, scale, bold) {
+    if (!ch) return;
+    ctx.save();
+    ctx.font = `${bold ? 'bold ' : ''}${FONT_SIZE}px 'Courier New', Courier, monospace`;
+    const px = cx * CELL_W + CELL_W / 2;
+    const py = cy * CELL_H + CELL_H / 2;
+    ctx.translate(px, py);
+    ctx.scale(scale, scale);
+    ctx.fillText(ch, 0, 0);
+    ctx.restore();
+  }
+
+  function redrawAll() {
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = textColor();
+    for (const h of history) drawChar(h.ch, h.cx, h.cy, h.scale, h.bold);
+  }
+
+  // Stamp + record: only place used during first draw (Beetle.step, launch seed).
+  function stamp(ch, cx, cy, scale, bold) {
+    history.push({ ch, cx, cy, scale, bold });
+    drawChar(ch, cx, cy, scale, bold);
+  }
+
+  // Continuous-motion beetle. Position lives in pixel space; character is
+  // stamped once when the walker crosses into a fresh grid cell. Heading
+  // drifts via a damped random walk (smooth curves) plus a repulsion term
+  // from occupied cells nearby (avoids crossing own / other galleries).
+  class Beetle {
+    constructor(fx, fy, chars, heading) {
+      this.fx = fx;           // pixel x
+      this.fy = fy;           // pixel y
+      this.chars = chars;
+      this.heading = heading; // radians
+      this.omega = 0;         // angular velocity, radians/step
+      this.dead = false;
+      this.lastCX = Math.floor(fx / CELL_W);
+      this.lastCY = Math.floor(fy / CELL_H);
+      this.stuck = 0;         // sub-steps since last placed char
+      // Pixel step per sub-step. Keep below one cell so we never skip cells.
+      this.stepPx = Math.min(CELL_W, CELL_H) * 0.35;
+      // per-char scale, drifts ±5% relative to previous
+      this.scale = 0.9 + Math.random() * 0.2;
+      // smooth weight walker drives regular/bold toggle with hysteresis
+      this.weight = 0.3 + Math.random() * 0.4;
+      this.weightVel = 0;
+      this.bold = Math.random() < 0.35;
+    }
+
+    step() {
+      if (this.dead || this.chars.length === 0) { this.dead = true; return; }
+
+      // --- smooth angular drift (Ornstein-Uhlenbeck-ish) ---
+      this.omega += (Math.random() - 0.5) * 0.06;
+      this.omega *= 0.94; // damping — larger = longer sweeping arcs
+      // rare gentle "impulse" to force a more pronounced curve
+      if (Math.random() < 0.01) this.omega += (Math.random() - 0.5) * 0.35;
+
+      // --- repulsion from occupied neighbors (steers away smoothly) ---
+      const mcx = Math.floor(this.fx / CELL_W);
+      const mcy = Math.floor(this.fy / CELL_H);
+      let repX = 0, repY = 0;
+      const R = 3;
+      for (let dy = -R; dy <= R; dy++) {
+        for (let dx = -R; dx <= R; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          if (!occupied.has(cellKey(mcx + dx, mcy + dy))) continue;
+          // scale dy by aspect so repulsion is isotropic in pixel space
+          const px = dx * CELL_W;
+          const py = dy * CELL_H;
+          const d2 = px * px + py * py;
+          const w = 1 / d2;
+          repX -= px * w;
+          repY -= py * w;
+        }
+      }
+      if (repX !== 0 || repY !== 0) {
+        const desired = Math.atan2(repY, repX);
+        let diff = desired - this.heading;
+        while (diff > Math.PI) diff -= 2 * Math.PI;
+        while (diff < -Math.PI) diff += 2 * Math.PI;
+        // steer toward the repulsion vector proportionally
+        this.heading += diff * 0.12;
+      }
+
+      this.heading += this.omega;
+
+      // --- advance ---
+      const nfx = this.fx + Math.cos(this.heading) * this.stepPx;
+      const nfy = this.fy + Math.sin(this.heading) * this.stepPx;
+
+      // boundary → die
+      if (nfx < CELL_W || nfx >= (COLS - 1) * CELL_W ||
+          nfy < CELL_H || nfy >= (ROWS - 1) * CELL_H) {
+        this.dead = true;
+        return;
+      }
+
+      this.fx = nfx;
+      this.fy = nfy;
+      const cx = Math.floor(this.fx / CELL_W);
+      const cy = Math.floor(this.fy / CELL_H);
+
+      if (cx !== this.lastCX || cy !== this.lastCY) {
+        const k = cellKey(cx, cy);
+        if (occupied.has(k)) {
+          // ran into another tunnel — try a hard turn once, then die
+          this.stuck++;
+          if (this.stuck > 4) { this.dead = true; return; }
+          this.heading += (Math.random() < 0.5 ? 1 : -1) * (Math.PI / 2 + Math.random() * 0.5);
+          // step back so we don't just re-enter
+          this.fx -= Math.cos(this.heading) * this.stepPx;
+          this.fy -= Math.sin(this.heading) * this.stepPx;
+          return;
+        }
+        occupied.add(k);
+        occupiedList.push({ cx, cy });
+        this.lastCX = cx;
+        this.lastCY = cy;
+        this.stuck = 0;
+
+        // Pull char based on LOCAL heading: right-going → from front, left-going
+        // → from back. Works with curved paths (the reversal decision is made
+        // per stamp, not per beetle), so reading L→R along any segment gives
+        // the original text order in that segment.
+        const ch = Math.cos(this.heading) >= 0
+          ? this.chars.shift()
+          : this.chars.pop();
+
+        // scale drift, amplitude driven by slider (0 → flat, 20 → ±20%)
+        const amp = scaleVariance / 100 * 2;
+        if (amp > 0) {
+          this.scale *= 1 + (Math.random() - 0.5) * amp;
+          if (this.scale < 0.5) this.scale = 0.5;
+          else if (this.scale > 1.8) this.scale = 1.8;
+        } else {
+          this.scale = 1;
+        }
+
+        // weight walker only matters in mix mode; in regular/bold we force it
+        let effectiveBold;
+        if (weightMode === 'regular') effectiveBold = false;
+        else if (weightMode === 'bold') effectiveBold = true;
+        else {
+          this.weightVel += (Math.random() - 0.5) * 0.05;
+          this.weightVel *= 0.88;
+          this.weight += this.weightVel;
+          if (this.weight < 0.05) { this.weight = 0.05; this.weightVel = Math.abs(this.weightVel) * 0.5; }
+          else if (this.weight > 1.05) { this.weight = 1.05; this.weightVel = -Math.abs(this.weightVel) * 0.5; }
+          if (!this.bold && this.weight > 0.65) this.bold = true;
+          else if (this.bold && this.weight < 0.35) this.bold = false;
+          effectiveBold = this.bold;
+        }
+
+        stamp(ch, cx, cy, this.scale, effectiveBold);
+
+        // --- rare branching: perpendicular offspring ---
+        if (this.chars.length > 40 && Math.random() < 0.006) {
+          const half = Math.floor(this.chars.length / 2);
+          const childChars = this.chars.splice(-half);
+          const sign = Math.random() < 0.5 ? 1 : -1;
+          const childHeading = this.heading + sign * (Math.PI / 2 + (Math.random() - 0.5) * 0.4);
+          beetles.push(new Beetle(this.fx, this.fy, childChars, childHeading));
+        }
+      } else {
+        this.stuck++;
+        if (this.stuck > 60) { this.dead = true; } // spiraling in place
+      }
+    }
+  }
+
+  function launch(text) {
+    const cleaned = [...text].filter(c => c && c !== '\n' && c !== '\r');
+    if (cleaned.length === 0) return;
+
+    const n = parseInt(document.getElementById('nBeetles').value, 10);
+    const chunkSize = Math.ceil(cleaned.length / n);
+
+    // spawnMode drives seed placement. 'random' needs existing letters — if
+    // there are none, fall back to center spawn so the first press works.
+    const useRandom = spawnMode === 'random' && occupiedList.length > 0;
+    const centerPX = W / 2;
+    const centerPY = H / 2;
+    const spawnRadiusPX = Math.min(W, H) * 0.03;
+
+    for (let i = 0; i < n; i++) {
+      const chunk = cleaned.slice(i * chunkSize, (i + 1) * chunkSize);
+      if (chunk.length === 0) continue;
+
+      let sfx, sfy, angle;
+      if (useRandom) {
+        const seed = occupiedList[Math.floor(Math.random() * occupiedList.length)];
+        sfx = seed.cx * CELL_W + CELL_W / 2;
+        sfy = seed.cy * CELL_H + CELL_H / 2;
+        angle = Math.random() * Math.PI * 2;
+      } else {
+        angle = (i / n) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
+        sfx = centerPX + Math.cos(angle) * spawnRadiusPX;
+        sfy = centerPY + Math.sin(angle) * spawnRadiusPX;
+        const sx = Math.floor(sfx / CELL_W);
+        const sy = Math.floor(sfy / CELL_H);
+        if (!occupied.has(cellKey(sx, sy))) {
+          occupied.add(cellKey(sx, sy));
+          occupiedList.push({ cx: sx, cy: sy });
+          // Seed the very first char in local direction order so the initial
+          // stamp is consistent with the per-stamp shift/pop rule.
+          const first = Math.cos(angle) >= 0 ? chunk.shift() : chunk.pop();
+          stamp(first, sx, sy, 1, weightMode === 'bold');
+        }
+      }
+
+      beetles.push(new Beetle(sfx, sfy, chunk, angle));
+    }
+
+    if (!running) {
+      running = true;
+      ui.classList.add('dim');
+      loop();
+    }
+  }
+
+  function loop() {
+    const speed = parseInt(document.getElementById('speed').value, 10);
+    for (let i = 0; i < speed; i++) {
+      for (const b of beetles) {
+        if (!b.dead) b.step();
+      }
+    }
+    beetles = beetles.filter(b => !b.dead);
+    if (beetles.length > 0) {
+      requestAnimationFrame(loop);
+    } else {
+      running = false;
+      ui.classList.remove('dim');
+    }
+  }
+
+  function clearAll() {
+    occupied.clear();
+    occupiedList.length = 0;
+    history.length = 0;
+    beetles = [];
+    ctx.clearRect(0, 0, W, H);
+    ui.classList.remove('dim');
+    running = false;
+  }
+
+  document.getElementById('go').addEventListener('click', () => {
+    const txt = document.getElementById('txt').value;
+    launch(txt);
+  });
+  document.getElementById('clear').addEventListener('click', clearAll);
+
+  const nRange = document.getElementById('nBeetles');
+  const sRange = document.getElementById('speed');
+  const scRange = document.getElementById('scaleVar');
+  nRange.addEventListener('input', () => document.getElementById('nVal').textContent = nRange.value);
+  sRange.addEventListener('input', () => document.getElementById('sVal').textContent = sRange.value);
+  scRange.addEventListener('input', () => {
+    scaleVariance = parseInt(scRange.value, 10);
+    document.getElementById('scVal').textContent = scRange.value;
+  });
+
+  function bindSegmented(containerId, onSelect) {
+    const container = document.getElementById(containerId);
+    container.addEventListener('click', (e) => {
+      const btn = e.target.closest('button.seg');
+      if (!btn || !container.contains(btn)) return;
+      for (const b of container.querySelectorAll('button.seg')) b.classList.remove('active');
+      btn.classList.add('active');
+      onSelect(btn);
+    });
+  }
+  bindSegmented('segWeight', (btn) => { weightMode = btn.dataset.w; });
+  bindSegmented('segSpawn',  (btn) => { spawnMode  = btn.dataset.s; });
+
+  // --- invert toggle ---
+  document.getElementById('invert').addEventListener('change', (e) => {
+    inverted = e.target.checked;
+    document.body.classList.toggle('inverted', inverted);
+    redrawAll();
+  });
+
+  // --- downloads ---
+  function triggerDownload(url, filename) {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+
+  document.getElementById('dlPng').addEventListener('click', () => {
+    canvas.toBlob((blob) => {
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      triggerDownload(url, `beetle-${Date.now()}.png`);
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    }, 'image/png');
+  });
+
+  const xmlEsc = (s) => String(s).replace(/[<>&'"]/g, (c) => (
+    { '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' }[c]
+  ));
+
+  document.getElementById('dlSvg').addEventListener('click', () => {
+    const fg = inverted ? '#000000' : '#ffffff';
+    const parts = [
+      `<?xml version="1.0" encoding="UTF-8"?>`,
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`,
+      `<g font-family="Courier New, Courier, monospace" font-size="${FONT_SIZE}" fill="${fg}" text-anchor="middle" dominant-baseline="central">`,
+    ];
+    for (const h of history) {
+      const px = (h.cx * CELL_W + CELL_W / 2).toFixed(2);
+      const py = (h.cy * CELL_H + CELL_H / 2).toFixed(2);
+      const w = h.bold ? ' font-weight="bold"' : '';
+      parts.push(`<text transform="translate(${px},${py}) scale(${h.scale.toFixed(3)})"${w}>${xmlEsc(h.ch)}</text>`);
+    }
+    parts.push(`</g></svg>`);
+    const blob = new Blob([parts.join('\n')], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    triggerDownload(url, `beetle-${Date.now()}.svg`);
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  });
+
+  resize();
+})();
+</script>
+</body>
+</html>
